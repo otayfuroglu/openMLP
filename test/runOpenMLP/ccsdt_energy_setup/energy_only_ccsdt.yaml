@@ -1,0 +1,93 @@
+root: /path/to/runOpenMLP/cycles_run/delta/train_direct_ccsdt/train/results/model_1_seed123
+run_name: CALF20_CCSDT1_energy_only_m1_seed123
+seed: 123
+dataset_seed: 456
+append: false
+default_dtype: float64
+model_dtype: float32
+allow_tf32: true
+
+model_builders:
+  - SimpleIrrepsConfig
+  - EnergyModel
+  - PerSpeciesRescale
+  - RescaleEnergyEtc
+
+r_max: 6.0
+num_layers: 4
+l_max: 1
+parity: true
+num_features: 32
+nonlinearity_type: gate
+num_basis: 8
+BesselBasis_trainable: true
+PolynomialCutoff_p: 6
+invariant_layers: 2
+invariant_neurons: 64
+avg_num_neighbors: null
+use_sc: true
+
+dataset: ase
+dataset_file_name: /path/to/runOpenMLP/cycles_run/delta/train_direct_ccsdt/direct_ccsdt_energy_labeled.extxyz
+ase_args:
+  format: extxyz
+include_keys:
+  - user_label
+key_mapping:
+  user_label: label0
+chemical_symbols: [H, C, N, O, Zn]
+
+wandb: false
+verbose: info
+log_batch_freq: 10
+log_epoch_freq: 1
+save_checkpoint_freq: -1
+save_ema_checkpoint_freq: -1
+n_train: 400
+n_val: 133
+learning_rate: 0.005
+batch_size: 5
+validation_batch_size: 10
+max_epochs: 1100
+train_val_split: random
+shuffle: true
+metrics_key: validation_loss
+use_ema: true
+ema_decay: 0.99
+ema_use_num_updates: true
+report_init_validation: true
+
+early_stopping_patiences:
+  validation_loss: 500
+early_stopping_delta:
+  validation_loss: 1.0e-6
+early_stopping_cumulative_delta: false
+early_stopping_lower_bounds:
+  LR: 1.0e-5
+early_stopping_upper_bounds:
+  cumulative_wall: 1.0e+100
+
+loss_coeffs:
+  total_energy: [1, PerAtomMSELoss]
+metrics_components:
+  - [total_energy, mae]
+  - [total_energy, mae, {PerAtom: true}]
+
+optimizer_name: Adam
+optimizer_amsgrad: true
+optimizer_betas: [0.9, 0.999]
+optimizer_eps: 1.0e-8
+optimizer_weight_decay: 0
+max_gradient_norm: null
+lr_scheduler_name: ReduceLROnPlateau
+lr_scheduler_patience: 100
+lr_scheduler_factor: 0.5
+
+per_species_rescale_scales_trainable: false
+per_species_rescale_shifts_trainable: false
+per_species_rescale_shifts: dataset_per_atom_total_energy_mean
+per_species_rescale_scales: 1.0
+global_rescale_shift: null
+global_rescale_scale: 1.0
+global_rescale_shift_trainable: false
+global_rescale_scale_trainable: false

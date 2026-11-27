@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local QM comparison runs and generated analysis artifacts.
+test/qm_compare_*/
+test/qm_mp2_*/
+test/runOpenMLP/*.extxyz
+test/runOpenMLP/*_force_filter_rejected.csv
+test/runOpenMLP/analysis_*/

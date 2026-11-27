@@ -1,0 +1,299 @@
+# OpenMLP workflow configuration
+#
+# Run with:
+#   python run_openmlp.py --config configs/openmlp_config.yaml
+#
+# Path rules:
+# - Relative paths are resolved relative to this YAML file, not relative to the
+#   directory where you launch Python.
+# - Because this file is in configs/, a value like fragments_collection.extxyz
+#   means configs/fragments_collection.extxyz. Put user inputs/templates beside
+#   this YAML, use paths such as ../my_data/input.extxyz, or use absolute paths
+#   on HPC.
+# - Environment variables such as $HOME are expanded.
+#
+# Main workflow:
+#   starting structure -> bootstrap non-equilibrium geometries -> QM labels ->
+#   train/deploy two NequIP models -> active-learning MD -> QM on selected
+#   structures -> repeat cycles -> final one-model training.
+#
+# Delta-learning workflow, if enabled:
+# - If delta_learning.low_level_extxyz is set, OpenMLP skips the main low-level
+#   data-generation workflow and prepares delta learning from that file.
+# - If delta_learning.low_level_extxyz is empty, OpenMLP first runs/resumes the
+#   main workflow and uses the final dataset as the low-level dataset.
+# - High-level labels are read from delta_learning.high_level_extxyz if set;
+#   otherwise they can be generated with delta_learning.high_level_qm.
+# - After high-level labels are available, OpenMLP builds delta_labeled.extxyz
+#   and trains/deploys one delta model unless delta_learning.train.skip is true.
+
+run:
+  # Root directory for all generated files: bootstrap, cycles, QM outputs,
+  # trained models, AL selections, reports, and delta-learning outputs.
+  root: cycle_runs_pbed4
+
+  # If true, continue from existing run.root state files where possible.
+  # If false and run.root already contains cycle_report.json, OpenMLP stops
+  # instead of silently reusing an old run.
+  resume: true
+
+  # Number of active-learning cycles after the bootstrap dataset is prepared.
+  cycles: 8
+
+  # If false, before bootstrap OpenMLP checks that QM can run on the starting
+  # structures and prepares initial GBW files when ORCA is used.
+  skip_preflight: false
+
+  # Optional: start from an already QM-labeled extxyz instead of generating a
+  # fresh bootstrap dataset. Leave empty for the normal from-structure workflow.
+  initial_dataset_extxyz: ""
+
+structure:
+  # Starting structure file for bootstrap non-equilibrium generation.
+  # Can be xyz or multi-frame extxyz. For multi-frame extxyz, each frame should
+  # ideally have atoms.info["label"] so OpenMLP can create stable per-molecule
+  # names. If labels are missing, fallback labels are generated.
+  input: fragments_collection.extxyz
+
+bootstrap:
+  # Total number of bootstrap non-equilibrium structures to generate across all
+  # starting molecules. For a multi-frame input, this total is divided across
+  # molecules; it is not multiplied by the number of molecules.
+  n_structures: 400
+
+  # Random volume/coordinate scaling range used during non-equilibrium sampling.
+  scale_min: 0.97
+  scale_max: 1.09
+
+  # Maximum random atomic displacement in Angstrom.
+  max_atom_displacement: 0.16
+
+  # Maximum attempts used internally to generate valid distorted structures.
+  displacement_attempts: 10000
+
+qm:
+  # QM executable. For ORCA, use the full path to the orca binary on the HPC.
+  executable_path: /path/to/orca
+
+  # ORCA simple input for the main low-level labels. Include ENGRAD when forces
+  # are needed for training. This low-level method is usually a DFT method.
+  simple_input: "ENGRAD PBE D4 DEF2-TZVP DEF2/J RIJDX MINIPRINT NOPRINTMOS NoKeepInts NOKEEPDENS"
+  # Example higher-cost input, usually more appropriate under delta_learning.high_level_qm:
+  # simple_input: "ENGRAD RI-MP2 RIJK DEF2-TZVP DEF2-TZVP/C def2/JK MINIPRINT NOPRINTMOS NoKeepInts NOKEEPDENS"
+
+  # Current supported production mode is ORCA ENGRAD through ASE/ORCA helpers.
+  calc_type: engrad
+  calculator_type: orca
+
+  # QM resource settings. n_core is the total CPU budget requested by OpenMLP;
+  # nprocs becomes ORCA %pal nprocs; maxcore is ORCA %maxcore in MB per process.
+  n_core: 40
+  nprocs: 8
+  maxcore: 7200
+
+  # If false, skip extra charge parsing/calculation arrays. This is usually
+  # faster and enough for energy/force MLP training.
+  calculate_charges: false
+
+  # If true, convert total QM energies to cohesive energies before training by
+  # subtracting isolated atomic self energies. Missing self energies are computed
+  # automatically at the same QM level and cached under run.root.
+  use_cohesive_energy: true
+
+  # Number of duplicate QM Slurm submissions for the same extxyz. The QM runner
+  # skips structures that are already calculated, so multiple jobs can cooperate
+  # on one input file without splitting it.
+  submit_jobs: 8
+
+  # Fraction of input structures that must be present in the QM output before
+  # bootstrap/cycle QM can continue. 1.0 means strict/all structures required.
+  # Example: 0.90 accepts the QM stage if at least 90% of frames succeeded.
+  min_success_fraction: 1.0
+
+  # Slurm template for QM jobs. Relative paths are resolved from this YAML file.
+  slurm_template: submitOrcaBarbun.sh
+
+  # Optional self-energy override. Use either an inline JSON dict or a JSON file:
+  #   symbols_selfenergy_pair: '{"Mg": -5443.7, "F": -2718.1}'
+  # Leave empty to calculate missing atomic self energies automatically.
+  symbols_selfenergy_pair: ""
+
+train:
+  # NequIP config template for cycle training. OpenMLP writes auto-generated
+  # copies with dataset path, n_train, n_val, and seed adjusted.
+  config_template: full.yaml
+
+  # Separate NequIP config template for the final train-only stage. The final
+  # stage trains one model on the final enriched dataset.
+  final_config_template: final_full.yaml
+
+  # Validation fraction used to set n_val from the current dataset size.
+  val_ratio: 0.25
+
+  # Number of independent NNPs trained per AL cycle. Keep 2 for uncertainty
+  # from model disagreement. The final training stage always uses one model.
+  num_models: 2
+
+  # Optional explicit comma-separated seeds, e.g. "123,456". Leave empty to use
+  # the seed from the NequIP template and template_seed + 1.
+  model_seeds: ""
+
+  # CUDA devices for cycle models. With num_models: 2 and "0,1", nnp1 uses GPU 0
+  # and nnp2 uses GPU 1 inside the same Slurm job.
+  cuda_devices: "0,1"
+
+  # Slurm template used for the combined train + deploy + AL job.
+  slurm_template: submitBarbuncuda.sh
+
+  # Directory containing nequip-train and nequip-deploy. This also helps OpenMLP
+  # pick the Python executable used in Slurm helper jobs.
+  nequip_bin_dir: "$HOME/miniconda3/envs/nequip_old/bin/"
+
+  # Commands can include arguments. If nequip_bin_dir is set and the command
+  # starts with nequip-train/nequip-deploy, OpenMLP resolves it into that env.
+  nequip_command: "nequip-train --warn-unused"
+  nequip_deploy_command: nequip-deploy
+
+  # Set true when debugging cycles and you do not want the final one-model train.
+  skip_final_train: false
+
+slurm:
+  # Seconds between Slurm queue polling checks.
+  poll_seconds: 15
+
+active_learning:
+  # Starting structure(s) for AL MD. Usually the same labeled multi-frame extxyz
+  # as structure.input. AL target conformers are divided across starting frames.
+  input_structure: fragments_collection.extxyz
+
+  # Maximum MD steps per AL attempt. If target_conformers is not reached, OpenMLP
+  # reruns MD with a different random seed until max_attempts is reached.
+  md_steps: 2000
+  timestep_fs: 1.0
+
+  # Constant-temperature NVT settings. If cycle_temp_* is set, the cycle schedule
+  # overrides temperature_k: T(cycle)=min(start + (cycle-1)*step, max).
+  temperature_k: 300.0
+  cycle_temp_start_k: 50
+  cycle_temp_step_k: 50
+  cycle_temp_max_k: 400
+  friction: 0.02
+
+  # Every energy_eval_interval steps, OpenMLP evaluates both NNP models and uses
+  # |E_model1 - E_model2| as the uncertainty score.
+  energy_eval_interval: 20
+
+  # Structure sanity checks stop/reject exploding, collapsing, or bond-broken MD
+  # frames before they enter the selected non-equilibrium set.
+  structure_check_interval: 20
+  min_interatomic_distance: 0.7
+  max_distance_scale: 2.5
+  initial_bond_cutoff_scale: 1.25
+  bond_break_scale: 2.0
+  h_bond_break_scale: 1.6
+
+  # If MD fails before enough uncertain frames are selected, OpenMLP can recover
+  # stable frames from the smooth pre-failure trajectory at this stride.
+  recovery_stride_steps: 10
+
+  # During warmup, uncertainties are accumulated; the average becomes the
+  # selection threshold for later MD frames.
+  threshold_warmup_steps: 500
+
+  # Total AL conformers requested per cycle. For multi-frame AL input, this total
+  # is divided across starting structures.
+  target_conformers: 200
+
+  # Maximum number of MD retry attempts per cycle when target_conformers is not
+  # reached in one attempt.
+  max_attempts: 300
+
+  # Base random seed and model inference device.
+  rng_seed: 123
+  device: cuda
+
+delta_learning:
+  # Enable delta-learning preparation/building. If false, only the main OpenMLP
+  # low-level workflow is run.
+  enabled: true
+
+  # Existing low-level labeled dataset. If set, OpenMLP skips the main workflow
+  # and prepares delta learning directly from this file. If empty, OpenMLP uses
+  # final_dataset from run.root/cycle_report.json after the main workflow.
+  low_level_extxyz: ""
+
+  # Existing high-level labeled dataset. If set, OpenMLP builds delta labels from
+  # this file and skips delta_learning.high_level_qm. It may contain exactly the
+  # selected labels or a superset; labels are used for matching when available.
+  high_level_extxyz: ""
+
+  # If true, require unique labels for pairing low-level and high-level frames.
+  # Recommended for external users because it avoids silent index mismatches.
+  strict_label_match: true
+
+  # If false, keep existing low_energy/low_forces if already present. If true,
+  # overwrite them from ordinary energy/forces in the low-level extxyz.
+  overwrite_low_labels: false
+
+  # Advanced/manual mode. If true, OpenMLP prepares delta_ready_low_level.extxyz
+  # and delta_selected_low_level.extxyz, then stops before high-level QM.
+  # Keep false for the normal automated delta workflow.
+  stop_after_selection: false
+
+  data_selection:
+    # Which low-level structures should receive expensive high-level QM labels:
+    # - all: every low-level structure
+    # - random: random subset using seed
+    # - stride: every stride-th structure, optionally capped by n_structures
+    # - label_list: labels read from label_list_path, one label per line
+    method: random
+
+    # If 0 < n_structures < 1, it is a fraction of the low-level dataset.
+    # Example: 0.3 selects 30%. If >= 1, it is an explicit structure count.
+    n_structures: 0.3
+    stride: 10
+    seed: 123
+    label_list_path: ""
+
+  high_level_qm:
+    # Used automatically when high_level_extxyz is empty. OpenMLP runs high-level
+    # QM on delta_selected_low_level.extxyz, then builds delta_labeled.extxyz.
+    # Resume behavior: if this stage fails after writing some structures, rerun
+    # OpenMLP. Existing high-level extxyz frames are preserved, the progress CSV
+    # is resynchronized from that extxyz, and only missing labels are recalculated.
+    # These defaults are ORCA/MP2-style inputs; use any ORCA ENGRAD method
+    # supported by your installation.
+    executable_path: /path/to/orca
+    simple_input: "ENGRAD RI-MP2 RIJK DEF2-TZVP DEF2-TZVP/C def2/JK MINIPRINT NOPRINTMOS NoKeepInts NOKEEPDENS"
+    calc_type: engrad
+    calculator_type: orca
+    n_core: 40
+    nprocs: 8
+    maxcore: 7200
+    calculate_charges: false
+    submit_jobs: 8
+
+    # Optional high-level override for qm.min_success_fraction. Leave commented
+    # to inherit the general QM threshold. Example: 0.90 accepts a partial
+    # high-level set if at least 90% succeeded; OpenMLP then filters the
+    # selected low-level set to the successful labels.
+    # min_success_fraction: 1.0
+
+    slurm_template: submitOrcaBarbun.sh
+
+  train:
+    # Train/deploy one NequIP delta model on delta_labeled.extxyz. The dataset
+    # energy/forces are already set to delta_energy/delta_forces.
+    skip: false
+
+    # Optional delta-specific NequIP config template. If empty, OpenMLP uses
+    # train.final_config_template, then train.config_template as fallback.
+    config_template: ""
+
+    # Optional overrides. Leave empty to reuse the main train/slurm settings.
+    val_ratio: 0.25
+    cuda_devices: ""
+    slurm_template: ""
+    nequip_bin_dir: ""
+    nequip_command: ""
+    nequip_deploy_command: ""
